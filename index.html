@@ -6,7 +6,7 @@
 <meta name="theme-color" content="#f4efe4">
 <meta name="color-scheme" content="light">
 <title>織り帖（Ori-chō）— 組織図で布を織る</title>
-<meta name="description" content="経糸の通し順・踏み順・タイアップを編集して布の模様を織る織物シミュレーション。注文帖と布の棚、PNG書き出しつき。">
+<meta name="description" content="経糸の通し順・踏み順・タイアップを編集して布の模様を織る織物シミュレーション。注文帖と今日の注文、布の棚、PNG書き出しつき。">
 <style>
 :root{
   --surface:#f4efe4; --surface-2:#ece3d0; --card:#fbf8f0; --ink:#26221b; --muted:#5d564a;
@@ -71,6 +71,12 @@ main{max-width:1120px;margin:0 auto;padding:8px 20px 40px;display:grid;gap:20px}
 .quests .mark{font-weight:700}
 .quests li.done .mark{color:var(--good)}
 .quests p{margin:2px 0 0;color:var(--muted);font-size:.9rem}
+.daily{border:1.5px solid var(--gold);background:#f8efdb;border-radius:var(--r-m);
+  padding:12px 14px;margin:0 0 14px}
+.daily h3{margin:0 0 2px;font-size:1.05rem}
+.daily p{margin:2px 0;color:var(--muted);font-size:.94rem}
+.daily .cond{color:var(--ink);font-weight:700;font-size:1.02rem}
+.daily .done-mark{color:var(--good);font-weight:700}
 .rank{font-size:1.1rem}
 .rank b{font-size:1.5rem;color:var(--accent)}
 .shelf{display:grid;grid-template-columns:repeat(auto-fill,minmax(160px,1fr));gap:14px}
@@ -159,6 +165,7 @@ footer a{color:var(--primary);display:inline-flex;align-items:center;min-height:
   <section class="panel" aria-labelledby="quest-h">
     <h2 id="quest-h">注文帖</h2>
     <p class="sub rank">位：<b id="rankName">見習い</b>　<span id="questCount"></span></p>
+    <div class="daily" id="dailyBox" aria-live="polite"></div>
     <ul class="quests" id="quests"></ul>
   </section>
 
@@ -220,10 +227,11 @@ function analyze(d){
   for(let x=0;x<CLOTH;x++){let run=0;for(let y=0;y<CLOTH;y++){run=grid[y][x]?run+1:0;maxFloat=Math.max(maxFloat,run);}}
   for(let y=0;y<CLOTH;y++){let run=0;for(let x=0;x<CLOTH;x++){run=!grid[y][x]?run+1:0;maxFloat=Math.max(maxFloat,run);}}
   const shafts=new Set(d.threading).size;
-  const colors=new Set([...d.warp,...d.weft]).size;
+  const colorSet=new Set([...d.warp,...d.weft]);
+  const colors=colorSet.size;
   const t=d.threading.join(",");
   const sym=t.includes("0,1,2,3,2,1")||t.includes("3,2,1,0,1,2");
-  return {warpRatio:up/(CLOTH*CLOTH),maxFloat,shafts,colors,sym,grid};
+  return {warpRatio:up/(CLOTH*CLOTH),maxFloat,shafts,colors,colorSet,sym,grid};
 }
 const QUESTS=[
  {id:"save1",name:"はじめの一枚",desc:"布を1枚、棚に収める。",test:s=>s.length>=1},
@@ -240,6 +248,61 @@ const QUESTS=[
 const RANKS=[[0,"見習い"],[1,"糸繰り"],[2,"経糸張り"],[4,"織り手"],[6,"熟練織り手"],[8,"織り帖の主"]];
 function rankFor(done){let r=RANKS[0][1];for(const [n,name] of RANKS)if(done>=n)r=name;return r;}
 
+/* 今日の注文: 日付シードで条件1件。条件はすべて到達可能なものだけを置く */
+const DAILY=[
+ {id:"balanced",label:"経糸率45〜55%の布",test:d=>{const r=analyze(d).warpRatio;return r>=.45&&r<=.55;}},
+ {id:"warp-heavy",label:"経糸率60%以上の布",test:d=>analyze(d).warpRatio>=.60},
+ {id:"weft-heavy",label:"経糸率40%以下の布",test:d=>analyze(d).warpRatio<=.40},
+ {id:"short-float",label:"いちばん長い浮き糸が2本以下の布",test:d=>analyze(d).maxFloat<=2},
+ {id:"long-float",label:"浮き糸が3本以上続く布",test:d=>analyze(d).maxFloat>=3},
+ {id:"three-colors",label:"糸を3色以上使う布",test:d=>analyze(d).colors>=3},
+ {id:"two-colors",label:"糸を2色以下で織る布",test:d=>analyze(d).colors<=2},
+ {id:"four-shafts",label:"綜絖4枚すべてを使う布",test:d=>analyze(d).shafts===4},
+ {id:"two-shafts",label:"綜絖2枚以下で織る布",test:d=>analyze(d).shafts<=2},
+ {id:"sym",label:"通し順に山形（1・2・3・4・3・2）を含む布",test:d=>analyze(d).sym},
+ {id:"akane",label:"茜の糸を使う布",test:d=>analyze(d).colorSet.has(1)},
+ {id:"ai-kinari",label:"藍と生成りの2色だけで織る布",test:d=>{const c=analyze(d).colorSet;
+   return c.size===2&&c.has(0)&&c.has(3);}}
+];
+function todayStr(d=new Date()){return d.getFullYear()+"-"+String(d.getMonth()+1).padStart(2,"0")+"-"+String(d.getDate()).padStart(2,"0");}
+function validDateStr(s){
+  if(typeof s!=="string"||!/^\d{4}-\d{2}-\d{2}$/.test(s))return false;
+  const[y,m,dd]=s.split("-").map(Number);const dt=new Date(y,m-1,dd);
+  return dt.getFullYear()===y&&dt.getMonth()===m-1&&dt.getDate()===dd&&s<=todayStr();
+}
+function shiftDate(s,n){const[y,m,dd]=s.split("-").map(Number);
+  return todayStr(new Date(y,m-1,dd+n));}
+/* 条件の数だけの日を1巡とし、巡ごとに順番を混ぜる。巡の中では重ならず、
+   巡の境目でも昨日と同じにならないよう先頭を入れ替える */
+function dailyPerm(block){
+  let h=(2166136261^Math.imul(block+1,2654435761))>>>0;
+  const rand=()=>{h^=h<<13;h^=h>>>17;h^=h<<5;h>>>=0;return h/4294967296;};
+  const a=DAILY.map((_,i)=>i);
+  for(let i=a.length-1;i>0;i--){const j=Math.floor(rand()*(i+1));[a[i],a[j]]=[a[j],a[i]];}
+  return a;
+}
+function dailyFor(dateStr){
+  const[y,m,dd]=dateStr.split("-").map(Number);
+  const days=Math.round((Date.UTC(y,m-1,dd)-Date.UTC(2025,0,1))/86400000);
+  const L=DAILY.length,block=Math.floor(days/L),pos=((days%L)+L)%L;
+  let perm=dailyPerm(block);
+  if(block>0){
+    const prev=dailyPerm(block-1);
+    if(perm[0]===prev[L-1])[perm[0],perm[1]]=[perm[1],perm[0]];
+  }
+  return DAILY[perm[pos]];
+}
+function streakOf(days,today){
+  const set=new Set(days);let d=today,n=0;
+  if(!set.has(d))d=shiftDate(d,-1);
+  while(set.has(d)){n++;d=shiftDate(d,-1);}
+  return n;
+}
+function sameDraft(a,b){
+  const key=d=>JSON.stringify([d.threading,d.treadling,d.tieup,d.warp,d.weft]);
+  return key(a)===key(b);
+}
+
 function validSeq(a,n,max){return Array.isArray(a)&&a.length===n&&a.every(v=>Number.isInteger(v)&&v>=0&&v<=max);}
 function sanitizeDraft(d){
   if(!d||typeof d!=="object")return null;
@@ -252,7 +315,7 @@ function sanitizeDraft(d){
     tieup:d.tieup.map(r=>r.slice()),warp:d.warp.slice(),weft:d.weft.slice()};
 }
 function sanitizeState(s){
-  const out={draft:cloneDraft(PRESETS[0]),shelf:[],counter:0};
+  const out={draft:cloneDraft(PRESETS[0]),shelf:[],counter:0,dailyDays:[]};
   if(!s||typeof s!=="object")return out;
   const d=sanitizeDraft(s.draft); if(d)out.draft=d;
   if(Array.isArray(s.shelf)){
@@ -266,11 +329,13 @@ function sanitizeState(s){
     }
   }
   if(Number.isInteger(s.counter)&&s.counter>=0)out.counter=Math.min(s.counter,9999);
+  if(Array.isArray(s.dailyDays))
+    out.dailyDays=[...new Set(s.dailyDays.filter(validDateStr))].sort().slice(-400);
   return out;
 }
 
 if(typeof module!=="undefined"&&module.exports){
-  module.exports={PRESETS,QUESTS,analyze,sanitizeDraft,sanitizeState,rankFor,warpUp};
+  module.exports={PRESETS,QUESTS,DAILY,analyze,sanitizeDraft,sanitizeState,rankFor,warpUp,dailyFor,streakOf,sameDraft,validDateStr,shiftDate,todayStr};
 }
 
 if(typeof document!=="undefined"){
@@ -315,12 +380,27 @@ function seqEditor(el,values,max,label,onChange,swatch){
     const b=document.createElement("button");b.type="button";b.className="cell"+(swatch?" swatch":"");
     if(swatch){b.style.background=COLORS[v].hex;b.innerHTML=COLORS[v].name+"<small>"+(i+1)+"</small>";}
     else b.innerHTML=(v+1)+"<small>"+(i+1)+"</small>";
+    b.dataset.fkey=label+"-"+i;
     b.setAttribute("aria-label",label+(i+1)+"番目、現在"+(swatch?COLORS[v].name:(v+1))+"。押すと次へ");
     b.addEventListener("click",()=>{values[i]=(values[i]+1)%(max+1);onChange();});
     el.appendChild(b);
   });
 }
+function renderDaily(){
+  const today=todayStr(),cond=dailyFor(today);
+  const done=state.dailyDays.includes(today);
+  const streak=streakOf(state.dailyDays,today);
+  const meets=cond.test(state.draft);
+  $("dailyBox").innerHTML="<h3>今日の注文</h3>"+
+    '<p class="cond">'+cond.label+"を棚に収めてください。</p>"+
+    (done?'<p class="done-mark">今日の印が付きました。連続'+streak+"日・通算"+state.dailyDays.length+"日。</p>"
+        :"<p>"+(meets?"いまの布は条件を満たしています。「この布を棚に収める」で印が付きます。"
+                     :"いまの布はまだ条件を満たしていません。組織図や色を書き換えてみてください。")+
+          " 連続"+streak+"日・通算"+state.dailyDays.length+"日。</p>");
+}
 function render(){
+  const ae=document.activeElement;
+  const fkey=ae&&ae.dataset?ae.dataset.fkey:null;
   const d=state.draft,a=analyze(d);
   $("draftName").textContent=d.name+"（綜絖"+a.shafts+"枚・糸"+a.colors+"色）";
   drawCloth($("cloth"),d);
@@ -342,6 +422,7 @@ function render(){
     const b=document.createElement("button");b.type="button";b.className="cell";
     b.textContent=d.tieup[t][s]?"●":"○";
     b.setAttribute("aria-pressed",d.tieup[t][s]?"true":"false");
+    b.dataset.fkey="tieup-"+t+"-"+s;
     b.setAttribute("aria-label","踏み木"+(t+1)+"で綜絖"+(s+1)+"が"+(d.tieup[t][s]?"上がる":"上がらない"));
     b.addEventListener("click",()=>{d.tieup[t][s]=d.tieup[t][s]?0:1;changed();});
     tu.appendChild(b);
@@ -377,6 +458,9 @@ function render(){
     });
     row.append(load,del);card.appendChild(row);shelf.appendChild(card);
   });
+  renderDaily();
+  /* 編集セルは再描画で作り直されるので、キーボードのフォーカスを同じセルへ戻す */
+  if(fkey){const b=document.querySelector('[data-fkey="'+fkey+'"]');if(b)b.focus();}
 }
 const presetsEl=$("presets");
 PRESETS.forEach(p=>{
@@ -386,11 +470,20 @@ PRESETS.forEach(p=>{
 });
 $("saveBtn").addEventListener("click",()=>{
   if(state.shelf.length>=60){toast("棚がいっぱいです（60枚まで）。不要な布を外してください。");return;}
+  if(state.shelf.some(e=>sameDraft(e.draft,state.draft))){
+    toast("同じ組織図・色の布がすでに棚にあります。色か組織図を少し変えてみてください。");return;}
+  const before=JSON.stringify(state);
   state.counter++;
   const d=cloneDraft(state.draft);
   if(d.name==="自作の組織")d.name="自作の布 "+state.counter;
   state.shelf.unshift({id:"cloth-"+Date.now()+"-"+state.counter,draft:d});
-  if(save()){render();toast(d.name+"を棚に収めました。注文帖も確認してみてください。");}
+  const today=todayStr(),cond=dailyFor(today);
+  const dailyHit=!state.dailyDays.includes(today)&&cond.test(d);
+  if(dailyHit)state.dailyDays.push(today);
+  if(save()){render();
+    toast(dailyHit?d.name+"を収め、今日の注文に印が付きました（連続"+streakOf(state.dailyDays,today)+"日）。"
+                  :d.name+"を棚に収めました。注文帖も確認してみてください。");}
+  else{state=sanitizeState(JSON.parse(before));render();}
 });
 $("pngBtn").addEventListener("click",()=>{
   const a=document.createElement("a");
@@ -413,10 +506,12 @@ $("importBtn").addEventListener("click",()=>{
   const before=state;state=sanitizeState(parsed);
   if(save()){render();toast("取り込みました。棚の布は"+state.shelf.length+"枚です。",
     ()=>{state=before;save();render();});}
+  else{state=before;render();}
 });
 $("copyBtn").addEventListener("click",async()=>{
   const done=QUESTS.filter(q=>q.test(state.shelf)).length;
-  const text="織り帖の記録：位「"+rankFor(done)+"」、注文"+done+"/"+QUESTS.length+"件、棚の布"+state.shelf.length+"枚。"+
+  const text="織り帖の記録：位「"+rankFor(done)+"」、注文"+done+"/"+QUESTS.length+"件、棚の布"+state.shelf.length+"枚、"+
+    "今日の注文は連続"+streakOf(state.dailyDays,todayStr())+"日（通算"+state.dailyDays.length+"日）。"+
     "いまの布は"+state.draft.name+"（経糸率"+Math.round(analyze(state.draft).warpRatio*100)+"%）。";
   try{await navigator.clipboard.writeText(text);toast("記録をコピーしました。");}
   catch(e){$("ioText").value=text;toast("コピーできなかったため、JSON欄に記録を入れました。");}
